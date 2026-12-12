@@ -1,5 +1,10 @@
 # Security Model
 
+## Bundled Mac compiler
+
+- The offline Mac VSIX includes a reduced universal TeX Live distribution. It extracts once into extension storage. The distribution has shell escape and first-line command parsing disabled. Latexmk runs with `-norc`. Root resolution reads literal single-file defaults without evaluating Perl.
+- Live previews use a temporary source directory for unsaved edits. The extension links unchanged assets, remaps source paths in SyncTeX and removes the temporary tree after the build. Generated draft PDFs, maps and build caches remain under the configured output directory. Use a dedicated output folder and exclude it from version control.
+
 ## Binary Downloads
 
 - Tectonic binaries are downloaded from official GitHub Releases only.
@@ -10,14 +15,14 @@
 
 ## TeX Package Downloads
 
-- Compilation runs locally through Tectonic, but Tectonic may download missing TeX packages during normal builds.
-- Set `latexOneClick.offlineOnly` to `true` to prevent Tectonic package downloads after the required packages are already cached.
+- The fallback Tectonic compiler runs locally and may download missing TeX packages.
+- Set `latexOneClick.offlineOnly` to `true` to prevent Tectonic runtime and package downloads.
 
 ## Workspace Trust
 
 - `LaTeX: Doctor` is registered before workspace-trust gating so users can inspect runtime and workspace status in untrusted or no-folder windows.
 - Compile, clean, preview, and root-selection commands are also registered in untrusted or no-folder windows, but their command handlers stop with a warning before project-file access.
-- Status-bar, first-run runtime prompt, and auto-compile behavior initialize only after a trusted workspace folder is available.
+- Status-bar and auto-compile behavior initialize only after a trusted workspace folder is available.
 
 ## No Telemetry
 
@@ -33,7 +38,7 @@
 ## Process Isolation
 
 - Compilation runs in a child process (`spawn`) with `shell: false` to prevent shell injection.
-- The working directory is set to the workspace root.
+- The working directory is the main document’s folder or the corresponding directory in a temporary draft tree.
 
 ## Secrets
 

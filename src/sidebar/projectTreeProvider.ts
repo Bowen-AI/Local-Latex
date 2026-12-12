@@ -6,6 +6,7 @@ import { nodeFileSystemOps } from '../core/nodeFileSystem';
 import { formatWorkspaceAccessWarning, getTrustedWorkspaceBlockReason } from '../core/workspaceAccess';
 
 export type SidebarToggleKey =
+  | 'livePreview'
   | 'autoCompileOnSave'
   | 'offlineOnly'
   | 'syncTeX'
@@ -13,6 +14,7 @@ export type SidebarToggleKey =
   | 'previewPreserveFocus';
 
 const TOGGLE_CONFIG_KEY: Record<SidebarToggleKey, string> = {
+  livePreview: 'livePreview',
   autoCompileOnSave: 'autoCompileOnSave',
   offlineOnly: 'offlineOnly',
   syncTeX: 'syncTeX',
@@ -21,6 +23,7 @@ const TOGGLE_CONFIG_KEY: Record<SidebarToggleKey, string> = {
 };
 
 const TOGGLE_LABEL: Record<SidebarToggleKey, string> = {
+  livePreview: 'Live preview while typing',
   autoCompileOnSave: 'Auto-compile on save',
   offlineOnly: 'Offline only (cached packages)',
   syncTeX: 'SyncTeX',
@@ -130,6 +133,8 @@ export class ProjectTreeProvider implements vscode.TreeDataProvider<ProjectTreeE
 
     const toggleOn = (key: SidebarToggleKey): boolean => {
       switch (key) {
+        case 'livePreview':
+          return settings.livePreview;
         case 'autoCompileOnSave':
           return settings.autoCompileOnSave;
         case 'offlineOnly':
@@ -145,6 +150,7 @@ export class ProjectTreeProvider implements vscode.TreeDataProvider<ProjectTreeE
 
     const toggles: ProjectTreeElement[] = (
       [
+        'livePreview',
         'autoCompileOnSave',
         'offlineOnly',
         'syncTeX',

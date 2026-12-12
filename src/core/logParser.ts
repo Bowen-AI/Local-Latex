@@ -28,7 +28,7 @@ const CLASS_WARNING_REGEX = /^Class (\S+) Warning:\s*(.+?)(?:\s+on input line (\
 const LATEX_WARNING_REGEX = /^LaTeX Warning:\s*(.+?)(?:\s+on input line (\d+))?\.?$/;
 const PDFTEX_WARNING_REGEX = /^pdfTeX warning(?:\s+\(.+?\))?:\s*(.+)$/;
 const OVERFULL_REGEX = /^(Overfull|Underfull)\s+\\([hv])box\b.*? at lines? (\d+)(?:--\d+)?\b/;
-const FILE_LINE_REGEX = /^(\S+\.(?:tex|ltx|sty|cls|cfg|def|clo|aux|bbl|bib|toc|out|log|ldf|fd)):(\d+):\s*(.+)$/i;
+const FILE_LINE_REGEX = /^(.+\.(?:tex|ltx|sty|cls|cfg|def|clo|aux|bbl|bib|toc|out|log|ldf|fd)):(\d+):\s*(.+)$/i;
 const ON_INPUT_LINE_REGEX = /(?:on input line|line) (\d+)/i;
 
 interface ParseContext {
@@ -266,7 +266,7 @@ function parseFileLineErrorMode(rawLine: string): LogEntry | null {
 }
 
 function isErrorHead(line: string): boolean {
-  return line.startsWith('!') || /^[A-Z][\w./-]*\.[a-z]{2,5}:\d+:/i.test(line);
+  return line.startsWith('!') || FILE_LINE_REGEX.test(line);
 }
 
 function dedupe(entries: LogEntry[]): LogEntry[] {

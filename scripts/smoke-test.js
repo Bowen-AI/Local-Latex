@@ -24,6 +24,7 @@ const SUPPORTED_PLATFORMS = ['darwin-arm64', 'darwin-x64', 'linux-x64', 'windows
 const REQUIRED_COMMAND_ACTIVATIONS = [
   'latexOneClick.compile',
   'latexOneClick.openPdf',
+  'latexOneClick.showInPdf',
   'latexOneClick.clean',
   'latexOneClick.selectRoot',
   'latexOneClick.doctor',

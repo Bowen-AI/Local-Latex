@@ -20,8 +20,9 @@ export async function revealTexLocationCommand(
     ? relativeOrAbsFile
     : path.join(workspaceRoot, relativeOrAbsFile);
 
+  if (!vscode.workspace.isTrusted || !vscode.workspace.getWorkspaceFolder(vscode.Uri.file(abs))) return;
   const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(abs));
-  const editor = await vscode.window.showTextDocument(doc);
+  const editor = await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.One });
   const line = Math.max(0, line1Based - 1);
   const col = Math.max(0, col0Based);
   const pos = new vscode.Position(line, col);

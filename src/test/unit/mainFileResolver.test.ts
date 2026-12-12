@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { resolveMainFile, FileSystemOps } from '../../core/mainFileResolver';
+import { nodeFileSystemOps } from '../../core/nodeFileSystem';
+import { TEX_FILE_REGEX } from '../../core/texFiles';
 import * as path from 'path';
 
 function makeFs(
@@ -286,5 +288,95 @@ describe('mainFileResolver', () => {
     });
 
     expect(result).toBe(editorFile);
+  });
+});
+
+describe('multi-file project discovery', () => {
+  const rc = path.join(ROOT, '.latexmkrc');
+  const revision = path.join(ROOT, 'revision.tex');
+  const preamble = path.join(ROOT, 'preamble.tex');
+  const chapter = path.join(ROOT, 'sections', 'results', 'main.tex');
+  const other = path.join(ROOT, 'other.tex');
+  const document = '\\input{preamble.tex}\n\\begin{document}\n\\input{sections/results/main}\n\\end{document}';
+  const files = {
+    [rc]: "# Revision packet\n@default_files = ('revision.tex');\n$pdf_mode = 1;",
+    [revision]: document,
+    [other]: document,
+    [preamble]: '\\documentclass{article}',
+    [chapter]: '\\section{Results}',
+  };
+
+  it('uses the literal latexmk default before guessing from filenames or scanning the tree', async () => {
+    const fs = makeFs(Object.keys(files), files);
+    fs.findFiles = async () => { throw new Error('unnecessary scan'); };
+    for (const openEditorFile of [undefined, revision, preamble, chapter]) {
+      expect(await resolveMainFile({ workspaceRoot: ROOT, openEditorFile, fs })).toBe(revision);
+    }
+  });
+
+  it('respects explicit settings and root comments before latexmk defaults', async () => {
+    const fs = makeFs(Object.keys(files), { ...files, [chapter]: ' % !TeX root = ../../other.tex' });
+    const options = { workspaceRoot: ROOT, openEditorFile: chapter, fs };
+    expect(await resolveMainFile(options)).toBe(other);
+    expect(await resolveMainFile({ ...options, settingMainFile: 'preamble.tex' })).toBe(preamble);
+  });
+
+  it('distinguishes a split preamble and included main.tex from the actual document', async () => {
+    const content = { ...files, [chapter]: '% \\begin{document}\n\\section{Results}' };
+    const sources = [chapter, preamble, revision];
+    const fs = makeFs(sources, content, { [ROOT]: sources });
+    for (const openEditorFile of [undefined, revision, preamble, chapter]) {
+      expect(await resolveMainFile({ workspaceRoot: ROOT, openEditorFile, fs })).toBe(revision);
+    }
+  });
+
+  it('honors a nested project literal default relative to its directory', async () => {
+    const localRc = path.join(ROOT, 'sections', 'latexmkrc');
+    const localDoc = path.join(ROOT, 'sections', 'local paper.TeX');
+    const fs = makeFs([...Object.keys(files), localRc, localDoc], {
+      ...files,
+      [localRc]: '@default_files = ("local paper.TeX"); # a nested project',
+    });
+    expect(await resolveMainFile({ workspaceRoot: ROOT, openEditorFile: chapter, fs })).toBe(localDoc);
+  });
+
+  it('limits fallback searches to the edited project when other projects share the folder', async () => {
+    const root = path.resolve(__dirname, '../fixtures');
+    const entry = path.join(root, 'multi-file', 'chapter1.tex');
+    const files = await nodeFileSystemOps.findFiles(root, TEX_FILE_REGEX, { ancestorsOf: entry });
+    expect(files.sort()).toEqual([entry, path.join(root, 'multi-file', 'main.tex')]);
+  });
+
+  it('does not choose an arbitrary root when multiple documents are equally plausible', async () => {
+    const sources = [chapter, preamble, other, revision];
+    const fs = makeFs(sources, files, { [ROOT]: sources });
+    expect(await resolveMainFile({ workspaceRoot: ROOT, openEditorFile: chapter, fs })).toBeUndefined();
+    expect(await resolveMainFile({ workspaceRoot: ROOT, openEditorFile: other, fs })).toBe(other);
+  });
+
+  it.each([
+    "@default_files = ('../outside.tex');",
+    "@default_files = ('other.tex', 'revision.tex');",
+    '@default_files = ("$file.tex");',
+    "@default_files = ('other.tex'); do_something();",
+    "# @default_files = ('other.tex');",
+  ])('ignores unsafe or ambiguous declarations %s', async (declaration) => {
+    const fs = makeFs([...Object.keys(files), '/outside.tex', path.join(ROOT, '$file.tex')], {
+      ...files, [rc]: declaration,
+    });
+    expect(await resolveMainFile({ workspaceRoot: ROOT, openEditorFile: revision, fs })).toBe(revision);
+  });
+
+  it('does not follow a symlinked default file or read a symlinked rc outside the workspace', async () => {
+    for (const link of [rc, revision]) {
+      const fs = makeFs([rc, revision, other], files, {}, {
+        [ROOT]: ROOT, [other]: other, [rc]: rc, [revision]: revision, [link]: '/outside.tex',
+      });
+      const read = fs.readFile;
+      const reads: string[] = [];
+      fs.readFile = async (file) => { reads.push(file); return read(file); };
+      expect(await resolveMainFile({ workspaceRoot: ROOT, openEditorFile: other, fs })).toBe(other);
+      expect(reads).not.toContain(link);
+    }
   });
 });

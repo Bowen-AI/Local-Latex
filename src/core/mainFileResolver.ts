@@ -5,7 +5,7 @@ import { isTexFile, TEX_FILE_REGEX } from './texFiles';
 export interface FileSystemOps {
   exists(filePath: string): Promise<boolean>;
   readFile(filePath: string): Promise<string>;
-  findFiles(root: string, pattern: RegExp): Promise<string[]>;
+  findFiles(root: string, pattern: RegExp, options?: { ancestorsOf: string }): Promise<string[]>;
   realpath?(filePath: string): Promise<string | undefined>;
 }
 
@@ -16,7 +16,9 @@ export interface ResolveOptions {
   fs: FileSystemOps;
 }
 
-const TEX_ROOT_REGEX = /^%\s*!TEX\s+root\s*=\s*(.+)$/im;
+const TEX_ROOT_REGEX = /^[ \t]*%[ \t]*![ \t]*TEX[ \t]+root[ \t]*=[ \t]*(.+)$/im;
+// Accept only a literal, single-file assignment. A latexmkrc is Perl and must never be evaluated.
+const LATEXMK_DEFAULT = /^[ \t]*@default_files\s*=\s*\(\s*(['"])([^'"$@\\\r\n]+\.tex)\1\s*\)\s*;[ \t]*(?:#.*)?$/im;
 
 async function realpathIfAvailable(
   fs: FileSystemOps,
@@ -29,25 +31,17 @@ async function realpathIfAvailable(
   }
 }
 
-async function toWorkspaceTexPath(
+async function existingWorkspaceFile(
   workspaceRoot: string,
   filePath: string,
   fs: FileSystemOps
 ): Promise<string | undefined> {
-  const resolved = path.resolve(filePath);
-  if (!isTexFile(resolved)) {
-    return undefined;
-  }
-  if (!isPathInside(workspaceRoot, resolved)) {
+  const resolved = path.resolve(workspaceRoot, filePath);
+  if (!isPathInside(workspaceRoot, resolved) || !(await fs.exists(resolved))) {
     return undefined;
   }
 
   if (!fs.realpath) {
-    return resolved;
-  }
-
-  const exists = await fs.exists(resolved);
-  if (!exists) {
     return resolved;
   }
 
@@ -58,96 +52,88 @@ async function toWorkspaceTexPath(
 
   const realWorkspace = await realpathIfAvailable(fs, workspaceRoot);
   const comparisonRoot = realWorkspace ?? path.resolve(workspaceRoot);
-  if (!isPathInside(comparisonRoot, realCandidate)) {
-    return undefined;
-  }
-
-  return resolved;
+  return isPathInside(comparisonRoot, realCandidate) ? resolved : undefined;
 }
 
-function cleanTexRootValue(value: string): string {
-  return value
-    .replace(/\s+%.*$/, '')
-    .trim()
-    .replace(/^["']|["']$/g, '');
-}
-
-async function parseTexRootDirective(
-  filePath: string,
-  fs: FileSystemOps
-): Promise<string | undefined> {
+async function readText(fs: FileSystemOps, file: string): Promise<string> {
   try {
-    const content = await fs.readFile(filePath);
-    const match = TEX_ROOT_REGEX.exec(content);
-    if (match) {
-      return cleanTexRootValue(match[1]);
-    }
+    return await fs.readFile(file);
   } catch {
-    // ignore
+    return '';
   }
-  return undefined;
+}
+
+function startsDocument(text: string): boolean {
+  // A preamble may contain \documentclass while the actual document inputs it.
+  return /\\begin\s*\{\s*document\s*\}/.test(text.replace(/(?<!\\)%[^\r\n]*/g, ''));
 }
 
 export async function resolveMainFile(options: ResolveOptions): Promise<string | undefined> {
   const { workspaceRoot, settingMainFile, openEditorFile, fs } = options;
+  const texPath = async (file?: string): Promise<string | undefined> =>
+    file && isTexFile(file) ? existingWorkspaceFile(workspaceRoot, file, fs) : undefined;
 
-  // 1. User setting
-  if (settingMainFile) {
-    const abs = path.isAbsolute(settingMainFile)
-      ? settingMainFile
-      : path.resolve(workspaceRoot, settingMainFile);
-    const candidate = await toWorkspaceTexPath(workspaceRoot, abs, fs);
-    if (candidate && await fs.exists(candidate)) {
-      return candidate;
+  const configured = await texPath(settingMainFile);
+  if (configured) return configured;
+
+  const source = openEditorFile && await existingWorkspaceFile(workspaceRoot, openEditorFile, fs);
+  const editor = source && isTexFile(source) ? source : undefined;
+  const editorText = editor ? await readText(fs, editor) : '';
+  const directive = TEX_ROOT_REGEX.exec(editorText)?.[1];
+  if (editor && directive) {
+    const value = directive.replace(/\s+%.*$/, '').trim().replace(/^["']|["']$/g, '');
+    const target = await texPath(path.resolve(path.dirname(editor), value));
+    if (target) return target;
+  }
+
+  const root = path.resolve(workspaceRoot);
+  const ancestors: string[] = [];
+  for (let dir = source ? path.dirname(source) : root; isPathInside(root, dir); dir = path.dirname(dir)) {
+    ancestors.push(dir);
+    for (const name of ['.latexmkrc', 'latexmkrc']) {
+      const rc = await existingWorkspaceFile(root, path.join(dir, name), fs);
+      if (!rc) continue;
+      const literal = LATEXMK_DEFAULT.exec(await readText(fs, rc))?.[2];
+      const target = literal && await texPath(path.resolve(dir, literal));
+      if (target) return target;
+    }
+    if (!path.relative(root, dir)) break;
+  }
+
+  if (editor && startsDocument(editorText)) return editor;
+
+  // Keep the common case cheap on every save. A chapter named main.tex is not a root.
+  let fallbackMain: string | undefined;
+  for (const dir of ancestors) {
+    const main = await texPath(path.join(dir, 'main.tex'));
+    if (!main) continue;
+    if (startsDocument(await readText(fs, main))) return main;
+    fallbackMain = main;
+  }
+
+  // Prefer a unique document in the closest enclosing folder. Only look in
+  // unrelated subfolders if there is no active source to guide the search.
+  const files = await fs.findFiles(root, TEX_FILE_REGEX, source ? { ancestorsOf: source } : undefined);
+  const folders = new Map(ancestors.map((dir) => [dir, [] as string[]]));
+  const nested: string[] = [];
+  for (const file of files) {
+    (folders.get(path.dirname(file)) ?? nested).push(file);
+  }
+  const groups = [...folders.values()];
+  if (!source) groups.push(nested);
+  for (const group of groups) {
+    const documents: string[] = [];
+    for (const file of group) {
+      const candidate = await texPath(file);
+      if (candidate && startsDocument(await readText(fs, candidate))) documents.push(candidate);
+    }
+    if (documents.length === 1) return documents[0];
+    if (documents.length > 1) {
+      const mains = documents.filter((file) => path.basename(file).toLowerCase() === 'main.tex');
+      return mains.length === 1 ? mains[0] : undefined;
     }
   }
 
-  // 2. TEX root directive from currently open file
-  const workspaceEditorFile = openEditorFile
-    ? await toWorkspaceTexPath(workspaceRoot, openEditorFile, fs)
-    : undefined;
-  if (workspaceEditorFile) {
-    const root = await parseTexRootDirective(workspaceEditorFile, fs);
-    if (root) {
-      const abs = path.isAbsolute(root) ? root : path.resolve(path.dirname(workspaceEditorFile), root);
-      const candidate = await toWorkspaceTexPath(workspaceRoot, abs, fs);
-      if (candidate && await fs.exists(candidate)) {
-        return candidate;
-      }
-    }
-  }
-
-  // 3. main.tex in workspace root
-  const mainTex = await toWorkspaceTexPath(workspaceRoot, path.join(workspaceRoot, 'main.tex'), fs);
-  if (mainTex && await fs.exists(mainTex)) {
-    return mainTex;
-  }
-
-  // 4. main.tex anywhere in the workspace
-  const foundTex = await fs.findFiles(workspaceRoot, TEX_FILE_REGEX);
-  const allTex: string[] = [];
-  for (const file of foundTex) {
-    const candidate = await toWorkspaceTexPath(workspaceRoot, file, fs);
-    if (candidate) {
-      allTex.push(candidate);
-    }
-  }
-
-  const nestedMainTex = allTex.find((file) => path.basename(file).toLowerCase() === 'main.tex');
-  if (nestedMainTex) {
-    return nestedMainTex;
-  }
-
-  // 5. Current editor if it is a .tex file
-  if (workspaceEditorFile && await fs.exists(workspaceEditorFile)) {
-    return workspaceEditorFile;
-  }
-
-  // 6. Single .tex file in workspace
-  const rootTex = allTex.filter((file) => !file.includes(`${path.sep}node_modules${path.sep}`));
-  if (rootTex.length === 1) {
-    return rootTex[0];
-  }
-
-  return undefined;
+  // Preserve builds of partial, plain TeX, and single-file documents.
+  return fallbackMain ?? editor ?? (files.length === 1 ? texPath(files[0]) : undefined);
 }

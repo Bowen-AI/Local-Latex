@@ -36,9 +36,8 @@ describe('pdfPreviewHtml', () => {
     expect(html).toContain('<title>final &quot;Q2&quot; &amp; &lt;/title&gt;&lt;script&gt;.pdf</title>');
     expect(html).toContain('<div class="title">final &quot;Q2&quot; &amp; &lt;/title&gt;&lt;script&gt;.pdf</div>');
     expect(html).toContain('rel="modulepreload" href="vscode-resource://extension dir/pdf.mjs"');
-    expect(html).toContain('rel="preload" href="vscode-resource://extension dir/pdf.worker.mjs"');
-    expect(html).toContain('as="worker"');
     expect(html).toContain('frame-src vscode-resource:');
+    expect(html).toContain('font-src vscode-resource:');
     expect(html).toContain("script-src 'nonce-fixed-nonce' vscode-resource:");
     expect(html).toContain('<script nonce="fixed-nonce">');
     expect(html).toContain('<script nonce="fixed-nonce" type="module">');
@@ -108,9 +107,16 @@ describe('pdfPreviewHtml', () => {
     expect(html).toContain('new IntersectionObserver');
     expect(html).toContain('setupLazyPages');
     expect(html).toContain('createPagePlaceholder');
-    expect(html).toContain('await renderPage(firstPlaceholder, 1, generation, firstPage)');
+    expect(html).toContain('await renderPage(anchor, pageNumber, generation, page)');
     expect(html).toContain('showPdfJsViewer()');
-    expect(html).toContain('window.setTimeout(() => setupLazyPages(generation, firstViewport), 0)');
+    expect(html).toContain('setupLazyPages(generation, viewport, anchor)');
+    expect(html).toContain('for (const wrapper of viewer.children) pageObserver.observe(wrapper)');
+    expect(html).toContain('releasePage(target)');
+    expect(html).toContain('wrapper.renderTask?.cancel()');
+    expect(html).toContain('wrapper.pageProxy?.cleanup()');
+    expect(html).toContain('canvas.width = canvas.height = 0');
+    expect(html).toContain("canvas.addEventListener('click'");
+    expect(html).not.toContain('pageObserver.unobserve(');
     expect(html).not.toContain('for (let pageNumber = 1; pageNumber <= pdfDocument.numPages; pageNumber += 1) {');
   });
 
@@ -129,8 +135,15 @@ describe('pdfPreviewHtml', () => {
     expect(html).toContain('<iframe id="quickPdf" src="vscode-resource://workspace/main.pdf?v=123"');
     expect(html).toContain('<main id="viewer" class="isHidden"></main>');
     expect(html).toContain('showQuickPdf(pdfSource.url)');
-    expect(html).toContain('showQuickPdf(nextPdfSource.url)');
+    // A rebuild must leave the current canvas visible until its replacement is ready.
+    expect(html).not.toContain('showQuickPdf(nextPdfSource.url)');
+    expect(html).toContain('fitToWidth = previousState.fitToWidth ?? true');
+    expect(html).toContain('position: readingPosition()');
+    expect(html).toContain("event.data?.type === 'forwardSearch'");
+    expect(html).toContain('wrapper.viewport.convertToViewportPoint(');
+    expect(html).toContain('viewport.convertToPdfPoint(');
     expect(html).toContain("quickPdf?.classList.add('isHidden')");
+    expect(html).toContain("quickPdf?.removeAttribute('src')");
   });
 
   it('can reload a rebuilt PDF with fresh inline bytes and an acknowledgement', () => {

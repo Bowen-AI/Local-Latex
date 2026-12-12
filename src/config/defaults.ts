@@ -1,6 +1,8 @@
 export const DEFAULTS = {
-  autoCompileOnSave: false,
-  compileDebounceMs: 1000,
+  autoCompileOnSave: true,
+  livePreview: true,
+  engine: 'auto' as const,
+  compileDebounceMs: 650,
   mainFile: '',
   outputDirectory: 'out',
   offlineOnly: false,

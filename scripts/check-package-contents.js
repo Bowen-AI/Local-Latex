@@ -26,6 +26,11 @@ const REQUIRED_FILES = [
   'out/config/settings.js',
   'out/core/cleaner.js',
   'out/core/compiler.js',
+  'out/core/buildProject.js',
+  'out/core/buildQueue.js',
+  'out/core/draft.js',
+  'out/runtime/engine.js',
+  'out/runtime/texLive.js',
   'out/core/debounce.js',
   'out/core/diagnostics.js',
   'out/core/doctorReport.js',
@@ -60,6 +65,11 @@ const REQUIRED_FILES = [
   'media/pdfjs/cmaps/LICENSE',
   'media/pdfjs/standard_fonts/LiberationSans-Regular.ttf',
 ];
+
+const bundle = 'resources/texlive/darwin-arm64/runtime.tar.xz';
+if (fs.existsSync(bundle) || process.env.REQUIRE_BUNDLED_TEX === '1') {
+  REQUIRED_FILES.push(bundle);
+}
 
 const FORBIDDEN_RULES = [
   ['non-GA compile-all command', /^out\/commands\/compileAll\.js$/],
@@ -98,6 +108,7 @@ const UNIMPLEMENTED_SETTINGS = [
 const REQUIRED_COMMAND_ACTIVATIONS = [
   'latexOneClick.compile',
   'latexOneClick.openPdf',
+  'latexOneClick.showInPdf',
   'latexOneClick.clean',
   'latexOneClick.selectRoot',
   'latexOneClick.doctor',

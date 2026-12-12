@@ -108,6 +108,7 @@ async function extractTarGz(archivePath: string, destDir: string): Promise<void>
 export interface ExtractionCommand {
   command: string;
   args: string[];
+  env?: Record<string, string>;
 }
 
 export function getZipExtractionCommand(
@@ -116,18 +117,18 @@ export function getZipExtractionCommand(
   platform: NodeJS.Platform = process.platform
 ): ExtractionCommand {
   if (platform === 'win32') {
+    // powershell.exe parses everything after -Command as code, not as $args.
+    // Keep both paths literal, including spaces, quotes and wildcard characters.
     return {
       command: 'powershell.exe',
       args: [
         '-NoProfile',
         '-NonInteractive',
-        '-ExecutionPolicy',
-        'Bypass',
         '-Command',
-        'Expand-Archive -LiteralPath $args[0] -DestinationPath $args[1] -Force',
-        archivePath,
-        destDir,
+        "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; " +
+          '[System.IO.Compression.ZipFile]::ExtractToDirectory($env:LATEX_ONE_CLICK_ZIP, $env:LATEX_ONE_CLICK_DEST)',
       ],
+      env: { LATEX_ONE_CLICK_ZIP: archivePath, LATEX_ONE_CLICK_DEST: destDir },
     };
   }
 
@@ -137,9 +138,9 @@ export function getZipExtractionCommand(
   };
 }
 
-async function extractZip(archivePath: string, destDir: string): Promise<void> {
-  const { command, args } = getZipExtractionCommand(archivePath, destDir);
-  await execFileAsync(command, args);
+export async function extractZip(archivePath: string, destDir: string): Promise<void> {
+  const { command, args, env } = getZipExtractionCommand(archivePath, destDir);
+  await execFileAsync(command, args, { env: env && { ...process.env, ...env }, windowsHide: true });
 }
 
 function findExtractedBinary(runtimeDir: string, binary: string): string | undefined {

@@ -25,10 +25,11 @@ export async function selectRootCommand(): Promise<string | undefined> {
 
   if (!picked) return undefined;
 
-  await vscode.workspace.getConfiguration('latexOneClick').update(
+  const multiRoot = (vscode.workspace.workspaceFolders?.length ?? 0) > 1;
+  await vscode.workspace.getConfiguration('latexOneClick', vscode.Uri.file(root)).update(
     'mainFile',
-    vscode.workspace.asRelativePath(picked.description),
-    vscode.ConfigurationTarget.Workspace
+    vscode.workspace.asRelativePath(picked.description, false),
+    multiRoot ? vscode.ConfigurationTarget.WorkspaceFolder : vscode.ConfigurationTarget.Workspace
   );
 
   return picked.description;

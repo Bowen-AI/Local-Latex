@@ -4,6 +4,8 @@ export interface ProcessOptions {
   command: string;
   args: string[];
   cwd: string;
+  env?: NodeJS.ProcessEnv;
+  killProcessGroup?: boolean;
   timeoutMs: number;
   signal?: AbortSignal;
   onStdout?: (data: string) => void;
@@ -26,13 +28,15 @@ export async function runProcess(options: ProcessOptions): Promise<ProcessResult
     let timedOut = false;
     let settled = false;
 
-    const proc = spawn(command, args, { cwd, shell: false });
+    const detached = options.killProcessGroup && process.platform !== 'win32';
+    const proc = spawn(command, args, { cwd, env: options.env, shell: false, detached });
     let timer: NodeJS.Timeout | undefined;
     let killTimer: NodeJS.Timeout | undefined;
 
     const safeKill = (signal: NodeJS.Signals): void => {
       try {
-        proc.kill(signal);
+        if (detached && proc.pid) process.kill(-proc.pid, signal);
+        else proc.kill(signal);
       } catch {
         // Ignore kill failures (e.g. EACCES in restricted sandboxes).
       }

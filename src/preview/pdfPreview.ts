@@ -2,8 +2,9 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
 import { resolveOutputDirectory } from '../core/compiler';
+import { isPathInside } from '../core/workspaceSafety';
 import { getCurrentPdf, setCurrentPdf } from './previewState';
-import { findSyncTexTarget, PdfClick, readSyncTexDocument } from './synctex';
+import { findPdfTarget, findSyncTexTarget, PdfClick, PdfTarget, readSyncTexDocument } from './synctex';
 import { log } from '../core/outputChannel';
 import { buildPdfPreviewHtml } from './pdfPreviewHtml';
 
@@ -13,6 +14,10 @@ interface PreviewEntry {
   pdfSource: PdfDocumentSource;
   pdfPath: string;
   workspaceFolder: string;
+  sourceDirectory: string;
+  sourceColumn: vscode.ViewColumn;
+  syncTex?: ReturnType<typeof readSyncTexDocument>;
+  pendingTarget?: PdfTarget;
   ready: boolean;
   pendingReload?: PdfReloadMessage;
   reloadRequestId: number;
@@ -49,6 +54,9 @@ const pdfPreviewPerfEmitter = new vscode.EventEmitter<PdfPreviewPerfEvent>();
 export const onPdfPreviewPerf = pdfPreviewPerfEmitter.event;
 
 export interface OpenPdfOptions {
+  /** The compiler's working directory for relative SyncTeX input paths. */
+  sourceDirectory?: string;
+
   /**
    * Set when opening after a compile (success): forces a new webview `v=` token even if `stat()`
    * metadata looks unchanged (mtime precision / identical rebuilt output race).
@@ -98,6 +106,10 @@ export async function clearCompileFailedBanner(workspaceFolder: string): Promise
   await entry.panel.webview.postMessage({ type: 'compileFailedClear' });
 }
 
+export function isPreviewVisible(root: string): boolean {
+  return previews.get(root)?.panel.visible ?? false;
+}
+
 export async function openPdf(
   pdfPath: string,
   workspaceFolder: string,
@@ -118,11 +130,13 @@ export async function openPdf(
     const pdfFileName = path.basename(pdfPath);
     const nextPdfFingerprint = previewVersionTag(pdfPath, options);
     existing.panel.title = `PDF: ${pdfFileName}`;
-    if (!options?.refreshExistingOnly) {
-      existing.panel.reveal(vscode.ViewColumn.Beside, preserveFocus);
+    if (!options?.refreshExistingOnly && (!existing.panel.visible || !preserveFocus)) {
+      existing.panel.reveal(existing.panel.viewColumn ?? vscode.ViewColumn.Beside, preserveFocus);
     }
 
-    if (existing.pdfPath === pdfPath && existing.pdfFingerprint === nextPdfFingerprint) {
+    if (options?.sourceDirectory) existing.sourceDirectory = options.sourceDirectory;
+    if (existing.pdfPath === pdfPath && options?.invalidatePreviewNonce === undefined &&
+        existing.pdfFingerprint?.split('-inv')[0] === nextPdfFingerprint) {
       return;
     }
 
@@ -130,6 +144,8 @@ export async function openPdf(
     existing.pdfFingerprint = nextPdfFingerprint;
     existing.pdfPath = pdfPath;
     existing.pdfSource = nextPdfSource;
+    existing.syncTex = undefined;
+    existing.pendingTarget = undefined;
 
     await sendReloadMessage(existing, extensionUri, {
       type: 'reloadPdf',
@@ -147,11 +163,12 @@ export async function openPdf(
     return;
   }
 
+  const sourceColumn = vscode.window.activeTextEditor?.viewColumn ?? vscode.ViewColumn.One;
   const panel = vscode.window.createWebviewPanel(
     'latexOneClickPdfPreview',
     `PDF: ${path.basename(pdfPath)}`,
     {
-      viewColumn: vscode.ViewColumn.Beside,
+      viewColumn: sourceColumn === vscode.ViewColumn.One ? vscode.ViewColumn.Two : vscode.ViewColumn.Beside,
       preserveFocus,
     },
     {
@@ -171,6 +188,8 @@ export async function openPdf(
     pdfPath,
     pdfSource: initialPdfSource,
     workspaceFolder,
+    sourceColumn,
+    sourceDirectory: options?.sourceDirectory ?? workspaceFolder,
     pdfFingerprint: ver,
     ready: false,
     reloadRequestId: 0,
@@ -184,6 +203,10 @@ export async function openPdf(
       const pendingReload = entry.pendingReload;
       if (pendingReload) {
         void sendReloadMessage(entry, extensionUri, pendingReload);
+      }
+      if (entry.pendingTarget) {
+        void entry.panel.webview.postMessage({ type: 'forwardSearch', payload: entry.pendingTarget });
+        entry.pendingTarget = undefined;
       }
       return;
     }
@@ -275,7 +298,7 @@ function logPreviewPerf(pdfPath: string, payload: unknown): void {
     data.stages && typeof data.stages === 'object'
       ? Object.entries(data.stages as Record<string, unknown>)
           .filter(([, value]) => typeof value === 'number')
-          .map(([key, value]) => `${key}=${Math.round(value as number)}ms`)
+          .map(([key, value]) => `${key}=${Math.round(value as number)}${key.endsWith('Ms') ? 'ms' : ''}`)
           .join(', ')
       : '';
   const stageText = stages ? ` (${stages})` : '';
@@ -331,15 +354,54 @@ export function disposePdfPreviews(): void {
   previews.clear();
 }
 
+/** Keep both directions on the same map until a fresh PDF arrives. */
+async function getSyncTex(entry: PreviewEntry): ReturnType<typeof readSyncTexDocument> {
+  entry.syncTex ??= readSyncTexDocument(entry.pdfPath).catch((error) => {
+    log(`Cannot load SyncTeX: ${error}`);
+    return undefined;
+  });
+  const pending = entry.syncTex;
+  const result = await pending;
+  if (entry.syncTex !== pending || previews.get(entry.workspaceFolder) !== entry) return undefined;
+  if (!result) entry.syncTex = undefined;
+  return result;
+}
+
+/** Follow a one-based editor line, without taking keyboard focus away from the editor. */
+export async function revealSourceInPdf(
+  workspaceFolder: string,
+  sourceFile: string,
+  line: number,
+  reveal = false
+): Promise<boolean> {
+  const entry = previews.get(workspaceFolder);
+  if (!entry || (!reveal && !entry.panel.visible)) return false;
+  const syncTex = await getSyncTex(entry);
+  if (!syncTex) return false;
+  const editor = vscode.workspace.textDocuments.find((doc) => doc.uri.fsPath === sourceFile);
+  const text = editor && line > 0 && line <= editor.lineCount ? editor.lineAt(line - 1).text : undefined;
+  const target = findPdfTarget(syncTex, sourceFile, line, entry.sourceDirectory, text);
+  if (!target) return false;
+
+  if (reveal && !entry.panel.visible) {
+    entry.panel.reveal(entry.panel.viewColumn ?? vscode.ViewColumn.Beside, true);
+  }
+  if (!entry.ready) {
+    entry.pendingTarget = target;
+    return true;
+  }
+  return entry.panel.webview.postMessage({ type: 'forwardSearch', payload: target });
+}
+
 async function handleReverseSearch(entry: PreviewEntry, click: PdfClick): Promise<void> {
-  const syncTex = readSyncTexDocument(entry.pdfPath);
+  const syncTex = await getSyncTex(entry);
   if (!syncTex) {
-    await vscode.window.showWarningMessage('LaTeX One-Click: No SyncTeX file found. Compile with SyncTeX enabled.');
+    await entry.panel.webview.postMessage({ type: 'reverseSearchStatus', message: 'Compile with SyncTeX enabled' });
     return;
   }
 
-  const target = findSyncTexTarget(syncTex, click, entry.workspaceFolder);
-  if (!target) {
+  const target = findSyncTexTarget(syncTex, click, entry.sourceDirectory);
+  if (!target || !isPathInside(entry.workspaceFolder, target.file)) {
     await entry.panel.webview.postMessage({
       type: 'reverseSearchStatus',
       message: 'No nearby source location found',
@@ -352,13 +414,14 @@ async function handleReverseSearch(entry: PreviewEntry, click: PdfClick): Promis
     return;
   }
 
+  if (!isPathInside(await fs.promises.realpath(entry.workspaceFolder), await fs.promises.realpath(target.file))) return;
   const document = await vscode.workspace.openTextDocument(vscode.Uri.file(target.file));
   const editor = await vscode.window.showTextDocument(document, {
-    viewColumn: vscode.ViewColumn.One,
+    viewColumn: entry.sourceColumn === entry.panel.viewColumn ? vscode.ViewColumn.Beside : entry.sourceColumn,
     preserveFocus: false,
   });
   const line = Math.max(0, Math.min(document.lineCount - 1, target.line - 1));
-  const position = new vscode.Position(line, 0);
+  const position = new vscode.Position(line, document.lineAt(line).firstNonWhitespaceCharacterIndex);
   editor.selection = new vscode.Selection(position, position);
   editor.revealRange(
     new vscode.Range(position, position),

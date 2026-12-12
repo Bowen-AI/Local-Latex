@@ -1,10 +1,13 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { texLiveEnvironment } from '../runtime/texLive';
 import { runProcess } from './processRunner';
 import { parseLog, LogEntry } from './logParser';
 
 export interface CompileOptions {
   binaryPath: string;
+  engine?: 'pdflatex' | 'tectonic';
+  forceRebuild?: boolean;
   mainFile: string;
   outputDirectory: string;
   workspaceRoot: string;
@@ -27,7 +30,7 @@ export interface CompileResult {
   outputPdf?: string;
   /** Expected PDF path even if not produced (for UI to show "should have built here"). */
   expectedPdfPath: string;
-  /** True when Tectonic exited 0 but no PDF appeared on disk. */
+  /** True when the compiler exited 0 but no PDF appeared on disk. */
   pdfMissing: boolean;
   timedOut: boolean;
 }
@@ -92,6 +95,15 @@ function buildSyntheticErrorEntry(message: string, defaultFile: string): LogEntr
   };
 }
 
+export function latexmkArgs(options: Pick<CompileOptions, 'synctex' | 'mainFile' | 'forceRebuild'>, outDir: string): string[] {
+  return [
+    '-norc', '-pdf', '-no-shell-escape', '-interaction=nonstopmode', '-halt-on-error', '-file-line-error',
+    options.synctex ? '-synctex=1' : '-synctex=0',
+    ...(options.forceRebuild ? ['-g'] : []),
+    '-outdir=' + outDir, './' + path.basename(options.mainFile),
+  ];
+}
+
 export async function compile(options: CompileOptions): Promise<CompileResult> {
   const {
     binaryPath,
@@ -99,18 +111,15 @@ export async function compile(options: CompileOptions): Promise<CompileResult> {
     outputDirectory,
     workspaceRoot,
     timeoutMs,
-    offlineOnly,
     signal,
     onOutput,
   } = options;
 
-  const args = buildCompileArgs({
-    outputDirectory,
-    offlineOnly,
-    mainFile,
-    synctex: options.synctex,
-    tectonicPrint: options.tectonicPrint,
-    tectonicKeepLogs: options.tectonicKeepLogs,
+  const latexmk = options.engine === 'pdflatex';
+  const outDir = resolveOutputDirectory(workspaceRoot, outputDirectory);
+  const args = latexmk ? latexmkArgs(options, path.relative(path.dirname(mainFile), outDir) || '.') : buildCompileArgs({
+    ...options,
+    outputDirectory: outDir,
   });
 
   const start = Date.now();
@@ -118,7 +127,9 @@ export async function compile(options: CompileOptions): Promise<CompileResult> {
   const result = await runProcess({
     command: binaryPath,
     args,
-    cwd: workspaceRoot,
+    cwd: path.dirname(mainFile),
+    env: latexmk ? texLiveEnvironment(binaryPath) : undefined,
+    killProcessGroup: latexmk,
     timeoutMs,
     signal,
     onStdout: onOutput,
@@ -126,13 +137,19 @@ export async function compile(options: CompileOptions): Promise<CompileResult> {
   });
 
   const durationMs = Date.now() - start;
-  const combined = result.stdout + result.stderr;
+  let combined = result.stdout + '\n' + result.stderr;
+  // Only the last TeX pass is authoritative. Earlier passes can have hundreds
+  // of unresolved references that were fixed by BibTeX or a subsequent pass.
+  if (latexmk) {
+    const logPath = path.join(outDir, getTexOutputBaseName(mainFile) + '.log');
+    if (fs.existsSync(logPath)) combined = await fs.promises.readFile(logPath, 'utf8');
+  }
   const mainFileBasename = path.basename(mainFile);
   const logs = parseLog(combined, mainFileBasename);
 
   const expectedPdfPath = getOutputPdfPath(workspaceRoot, outputDirectory, mainFile);
   const pdfOnDisk = pdfExistsWithContent(expectedPdfPath);
-  const exitOk = result.exitCode === 0;
+  const exitOk = result.exitCode === 0 && !result.timedOut && !signal?.aborted;
 
   let success = exitOk && pdfOnDisk;
   let outputPdf: string | undefined;
@@ -148,7 +165,7 @@ export async function compile(options: CompileOptions): Promise<CompileResult> {
     if (!logs.some((entry) => entry.severity === 'error')) {
       logs.push(
         buildSyntheticErrorEntry(
-          `Tectonic reported success but no PDF was written to ${path.basename(expectedPdfPath)}. The log above may hint at the cause; common reasons are an empty document or a fatal package error swallowed by Tectonic.`,
+          `The compiler reported success but no PDF was written to ${path.basename(expectedPdfPath)}. Check for an empty document or package error.`,
           mainFileBasename
         )
       );

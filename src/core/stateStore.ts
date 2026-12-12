@@ -2,6 +2,7 @@ export type BuildStatus = 'idle' | 'building' | 'success' | 'error';
 
 export interface BuildState {
   status: BuildStatus;
+  mainFile?: string;
   lastBuilt?: Date;
   lastError?: string;
   outputFile?: string;

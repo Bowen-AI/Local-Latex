@@ -6,7 +6,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const ROOT = path.join(__dirname, '..');
-const EXTENSION_ID = 'BowenAI.latex-one-click';
+const { bundledArchive } = require('../out/runtime/texLive');
 
 function findExecutable(name) {
   const pathValue = process.env.PATH ?? '';
@@ -45,25 +45,21 @@ function findVsCodeCli() {
     return normalizeVsCodeCli(process.env.VSCODE_CLI);
   }
 
-  return normalizeVsCodeCli(findExecutable('code')) ?? normalizeVsCodeCli(findExecutable('code-insiders'));
+  const cli = normalizeVsCodeCli(findExecutable('code')) ?? normalizeVsCodeCli(findExecutable('code-insiders'));
+  if (cli || process.platform !== 'darwin') return cli;
+  const macCli = '/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code';
+  return fs.existsSync(macCli) ? macCli : undefined;
 }
 
-function getPlatformId() {
-  const osName = os.platform();
-  const arch = os.arch();
-  if (osName === 'darwin' && arch === 'arm64') return 'darwin-arm64';
-  if (osName === 'darwin' && arch === 'x64') return 'darwin-x64';
-  if (osName === 'linux' && arch === 'x64') return 'linux-x64';
-  if (osName === 'win32' && arch === 'x64') return 'windows-x64';
-  return `${osName}-${arch}`;
-}
-
-function createWorkspace(root) {
+function createWorkspace(root, live) {
   const workspace = path.join(root, 'workspace with spaces');
   const outDir = path.join(workspace, 'out');
-  fs.mkdirSync(outDir, { recursive: true });
+  fs.mkdirSync(path.join(workspace, '.vscode'), { recursive: true });
+  const settings = { 'latexOneClick.offlineOnly': true };
+  if (!live) settings['latexOneClick.livePreview'] = false;
+  fs.writeFileSync(path.join(workspace, '.vscode', 'settings.json'), JSON.stringify(settings));
   fs.writeFileSync(
-    path.join(workspace, 'main.TEX'),
+    path.join(workspace, live ? 'main.tex' : 'main.TEX'),
     [
       '\\documentclass{article}',
       '\\begin{document}',
@@ -72,7 +68,10 @@ function createWorkspace(root) {
       '',
     ].join('\n')
   );
-  fs.writeFileSync(path.join(outDir, 'main.pdf'), createMinimalPdf('Extension host smoke test.'));
+  if (!live) {
+    fs.mkdirSync(outDir);
+    fs.writeFileSync(path.join(outDir, 'main.pdf'), createMinimalPdf('Extension host smoke test.'));
+  }
   return workspace;
 }
 
@@ -103,45 +102,6 @@ function createMinimalPdf(text) {
   return chunks.join('');
 }
 
-function seedRuntime(userDataDir) {
-  const manifest = JSON.parse(
-    fs.readFileSync(path.join(ROOT, 'resources', 'runtime-manifest.json'), 'utf-8')
-  );
-  const platformId = getPlatformId();
-  const entry = manifest.platforms?.[platformId];
-  if (!entry) {
-    return false;
-  }
-
-  const storageDir = path.join(userDataDir, 'User', 'globalStorage', EXTENSION_ID);
-  const runtimeDir = path.join(storageDir, 'runtime');
-  fs.mkdirSync(runtimeDir, { recursive: true });
-
-  const binaryPath = path.join(runtimeDir, process.platform === 'win32' ? 'tectonic.exe' : 'tectonic');
-  if (process.platform === 'win32') {
-    fs.writeFileSync(binaryPath, '@echo off\r\necho tectonic smoke runtime\r\n');
-  } else {
-    fs.writeFileSync(binaryPath, '#!/bin/sh\necho tectonic smoke runtime\n');
-    fs.chmodSync(binaryPath, 0o755);
-  }
-
-  fs.writeFileSync(
-    path.join(runtimeDir, 'manifest.json'),
-    JSON.stringify(
-      {
-        version: manifest.version,
-        platform: platformId,
-        sha256: entry.sha256,
-        binary: entry.binary,
-      },
-      null,
-      2
-    )
-  );
-
-  return true;
-}
-
 const required = process.env.LATEX_ONE_CLICK_REQUIRE_EXTENSION_HOST === '1';
 const cli = findVsCodeCli();
 if (!cli) {
@@ -154,21 +114,22 @@ if (!cli) {
   process.exit(0);
 }
 
-const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'latex-one-click-extension-host-'));
+// macOS TMPDIR is often too long for the VS Code IPC socket under --user-data-dir.
+const tempBase = process.platform === 'darwin' ? '/private/tmp' : os.tmpdir();
+const tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(tempBase, 'latex-host-')));
 const userDataDir = path.join(tmpRoot, 'user-data');
 const extensionsDir = path.join(tmpRoot, 'extensions');
-const workspace = createWorkspace(tmpRoot);
-
-if (!seedRuntime(userDataDir)) {
-  const message = `No bundled runtime manifest entry for ${getPlatformId()}; skipping extension-host smoke test.`;
-  if (required) {
-    console.error(message);
-    process.exit(1);
-  }
-  console.log(message);
-  fs.rmSync(tmpRoot, { recursive: true, force: true });
-  process.exit(0);
-}
+const live = Boolean(bundledArchive(ROOT));
+const workspace = createWorkspace(tmpRoot, live);
+const reportFile = path.join(tmpRoot, 'smoke-result.json');
+const env = {
+  ...process.env,
+  LATEX_ONE_CLICK_SMOKE_WORKSPACE: workspace,
+  LATEX_ONE_CLICK_SMOKE_RESULT: reportFile,
+  LATEX_ONE_CLICK_SMOKE_LIVE: live ? '1' : '0',
+};
+// Never reuse an integrated terminal's running VS Code session.
+delete env.VSCODE_IPC_HOOK_CLI;
 
 const testPath = path.join(ROOT, 'test', 'extension-host', 'smoke.js');
 const result = spawnSync(
@@ -178,6 +139,10 @@ const result = spawnSync(
     userDataDir,
     '--extensions-dir',
     extensionsDir,
+    '--new-window',
+    '--wait',
+    // This instance has a disposable profile, extension directory and fixture only.
+    '--disable-workspace-trust',
     '--disable-extensions',
     '--skip-welcome',
     '--skip-release-notes',
@@ -189,10 +154,7 @@ const result = spawnSync(
   ],
   {
     cwd: ROOT,
-    env: {
-      ...process.env,
-      LATEX_ONE_CLICK_SMOKE_WORKSPACE: workspace,
-    },
+    env,
     encoding: 'utf-8',
     timeout: 120_000,
   }
@@ -205,11 +167,18 @@ if (result.stderr) {
   process.stderr.write(result.stderr);
 }
 
-fs.rmSync(tmpRoot, { recursive: true, force: true });
-
-if (result.error) {
-  console.error(result.error.message);
-  process.exit(1);
+try {
+  if (result.error) throw result.error;
+  // Some CLI versions return zero when the extension host exits prematurely.
+  if (!fs.existsSync(reportFile)) {
+    throw new Error('VS Code exited without completing the extension-host smoke test.');
+  }
+  const report = JSON.parse(fs.readFileSync(reportFile, 'utf8'));
+  if (report.error) throw new Error(report.error);
+  if (result.status !== 0 || !report.passed || report.live !== live) {
+    throw new Error('Extension-host smoke test failed (VS Code exit ' + result.status + ').');
+  }
+  console.log('Extension-host smoke passed: ' + (live ? 'offline open, draft, save, SyncTeX' : 'preview and reload') + '.');
+} finally {
+  fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5 });
 }
-
-process.exit(result.status ?? 1);

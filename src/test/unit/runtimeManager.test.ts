@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { RuntimeManager, getZipExtractionCommand, loadRuntimeManifest } from '../../runtime/runtimeManager';
+import { RuntimeManager, extractZip, getZipExtractionCommand, loadRuntimeManifest } from '../../runtime/runtimeManager';
 import { getBinaryPath, getManifestPath, getRuntimeDir, TECTONIC_VERSION } from '../../runtime/paths';
 import { getPlatformId, SUPPORTED_PLATFORMS } from '../../runtime/platform';
 
@@ -73,14 +74,40 @@ describe('RuntimeManager', () => {
     }
   });
 
-  it('uses PowerShell to extract Windows zip runtimes', () => {
-    const command = getZipExtractionCommand('C:\\runtime.zip', 'C:\\runtime', 'win32');
+  it('keeps Windows runtime paths out of PowerShell command text and positional args', () => {
+    const dir = "C:\\Users\\O'Brien & Co [test]\\$runtime";
+    const zip = path.win32.join(dir, 'tectonic.zip');
+    const dest = path.win32.join(dir, 'extract');
+    const { command, args, env } = getZipExtractionCommand(zip, dest, 'win32');
 
-    expect(command.command).toBe('powershell.exe');
-    expect(command.args).toContain('Expand-Archive -LiteralPath $args[0] -DestinationPath $args[1] -Force');
-    expect(command.args).toContain('C:\\runtime.zip');
-    expect(command.args).toContain('C:\\runtime');
+    expect(command).toBe('powershell.exe');
+    expect(args.slice(0, -1)).toEqual(['-NoProfile', '-NonInteractive', '-Command']);
+    expect(args.at(-1)).not.toContain(dir);
+    expect(args.at(-1)).not.toContain('$args');
+    expect(args.at(-1)).toContain('$env:LATEX_ONE_CLICK_ZIP');
+    expect(args.at(-1)).toContain('$env:LATEX_ONE_CLICK_DEST');
+    expect(env).toEqual({ LATEX_ONE_CLICK_ZIP: zip, LATEX_ONE_CLICK_DEST: dest });
   });
+
+  it.runIf(process.platform === 'win32')('extracts a real runtime ZIP from a Windows profile with special characters', async () => {
+    const storage = createStorage();
+    const dir = path.join(storage, "O'Brien & Co [test] $runtime");
+    const zip = path.join(dir, 'tectonic.zip');
+    const dest = path.join(dir, 'extract');
+    fs.mkdirSync(dest, { recursive: true });
+    fs.writeFileSync(path.join(storage, 'tectonic.exe'), 'local test fixture');
+    execFileSync('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-Command',
+      'Compress-Archive -LiteralPath .\\tectonic.exe -DestinationPath .\\test.zip -ErrorAction Stop',
+    ], { cwd: storage });
+    fs.renameSync(path.join(storage, 'test.zip'), zip);
+
+    await extractZip(zip, dest);
+    expect(fs.readFileSync(path.join(dest, 'tectonic.exe'), 'utf8')).toBe('local test fixture');
+
+    fs.writeFileSync(zip, 'invalid ZIP');
+    await expect(extractZip(zip, dest)).rejects.toThrow();
+  }, 30000);
 
   it('uses unzip to extract zip runtimes on Unix platforms', () => {
     expect(getZipExtractionCommand('/tmp/runtime.zip', '/tmp/runtime', 'darwin')).toEqual({

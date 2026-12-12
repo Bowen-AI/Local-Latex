@@ -1,12 +1,12 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { FileSystemOps } from './mainFileResolver';
+import { isPathInside } from './workspaceSafety';
 
 export const nodeFileSystemOps: FileSystemOps = {
   exists: async (p) => {
     try {
-      fs.accessSync(p);
-      return true;
+      return fs.statSync(p, { throwIfNoEntry: false })?.isFile() ?? false;
     } catch {
       return false;
     }
@@ -19,7 +19,7 @@ export const nodeFileSystemOps: FileSystemOps = {
       return undefined;
     }
   },
-  findFiles: async (root, pattern) => {
+  findFiles: async (root, pattern, options) => {
     const found: string[] = [];
     const visit = (dir: string): void => {
       const entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -30,7 +30,10 @@ export const nodeFileSystemOps: FileSystemOps = {
 
         const fullPath = path.join(dir, entry.name);
         if (entry.isDirectory()) {
-          visit(fullPath);
+          // Only directories on the path to the saved source can contain an enclosing root.
+          if (!options || isPathInside(fullPath, options.ancestorsOf)) {
+            visit(fullPath);
+          }
           continue;
         }
 

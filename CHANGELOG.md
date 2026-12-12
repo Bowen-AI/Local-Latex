@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-11
+
+- Fix first-run Tectonic setup on Windows x64 ([#10](https://github.com/Bowen-AI/Local-Latex/issues/10)). The installer now passes both ZIP paths directly to the extraction process, including paths with spaces and special characters.
+- Test Windows ZIP extraction, corrupt archive handling and first-time runtime installation on a Windows runner.
+
+## [0.2.1] - 2026-12-11
+
+- Click the TeX activity icon to open or restore the source and PDF split directly.
+- Use a compact offline compiler and reuse the current PDF when reopening the preview.
+
+## [0.2.0] - 2026-12-11
+
+- Open a live, fit-to-width PDF beside the source and keep the current page and zoom across builds.
+- Preview drafts after a pause, build immediately on save and preserve good output through errors.
+- Jump between the source and PDF with a mouse click or use the Show Source Line in PDF command.
+- Resolve document roots from editor context, including projects with nested chapter files named `main.tex`.
+- Add an offline macOS build with pdfLaTeX, latexmk, BibTeX, fonts and common packages.
+
 ## [0.1.3] - 2026-05-22
 
 ### Changed

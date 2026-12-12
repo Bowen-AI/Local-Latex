@@ -2,12 +2,14 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { TEX_FILE_GLOB } from './texFiles';
 
-export function getWorkspaceRoot(): string | undefined {
-  const folders = vscode.workspace.workspaceFolders;
-  if (!folders || folders.length === 0) {
-    return undefined;
+export function getWorkspaceRoot(resource?: vscode.Uri): string | undefined {
+  if (resource) {
+    // An out-of-workspace save must never trigger a build in another folder.
+    return vscode.workspace.getWorkspaceFolder(resource)?.uri.fsPath;
   }
-  return folders[0].uri.fsPath;
+  const active = vscode.window.activeTextEditor?.document.uri;
+  const folder = active && vscode.workspace.getWorkspaceFolder(active);
+  return (folder ?? vscode.workspace.workspaceFolders?.[0])?.uri.fsPath;
 }
 
 export async function findTexFiles(workspaceRoot: string): Promise<string[]> {

@@ -5,6 +5,23 @@ on:
   pull_request:
     branches: [main, develop]
 jobs:
+  windows-runtime:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+      - run: npm ci
+      - name: Test Windows ZIP extraction, drafts and SyncTeX
+        run: npm test -- src/test/unit/runtimeManager.test.ts src/test/unit/draft.test.ts src/test/unit/synctex.test.ts --reporter=verbose
+      - run: npm run compile
+      - name: Verify a clean Tectonic install and launch
+        run: node scripts/runtime-smoke.js
   build:
     permissions:
       contents: read

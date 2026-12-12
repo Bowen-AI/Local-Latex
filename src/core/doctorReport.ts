@@ -15,6 +15,7 @@ export interface DoctorReportOptions {
   platform: PlatformInfo;
   osRelease: string;
   runtimeVersion: string;
+  bundledTex?: string;
   binaryPath: string;
   binaryExists: boolean;
   runtimeReady: boolean;
@@ -28,6 +29,9 @@ function yesNo(value: boolean): string {
 }
 
 export function buildDoctorReport(options: DoctorReportOptions): string {
+  const engine = options.workspace.settings?.engine;
+  const ready = (engine !== 'tectonic' && !!options.bundledTex)
+    || (engine !== 'pdflatex' && options.runtimeReady);
   const lines: string[] = [
     '=== LaTeX One-Click Doctor ===',
     '',
@@ -45,10 +49,12 @@ export function buildDoctorReport(options: DoctorReportOptions): string {
   lines.push(
     '',
     'Runtime',
+    `Bundled pdfLaTeX: ${options.bundledTex ?? 'Not included'}`,
     `Tectonic version: ${options.runtimeVersion}`,
     `Binary path: ${options.binaryPath}`,
     `Binary exists: ${yesNo(options.binaryExists)}`,
-    `Runtime ready: ${yesNo(options.runtimeReady)}`,
+    `Tectonic ready: ${yesNo(options.runtimeReady)}`,
+    `Runtime ready: ${yesNo(ready)}`,
     '',
     'Workspace',
     `Trusted: ${yesNo(options.workspace.trusted)}`,
@@ -74,6 +80,8 @@ export function buildDoctorReport(options: DoctorReportOptions): string {
     }
 
     lines.push(
+      `Engine: ${settings.engine}`,
+      `Live preview: ${yesNo(settings.livePreview)}`,
       `Auto-compile on save: ${yesNo(settings.autoCompileOnSave)}`,
       `Compile debounce: ${settings.compileDebounceMs}ms`,
       `Compile timeout: ${settings.compileTimeoutSec}s`,

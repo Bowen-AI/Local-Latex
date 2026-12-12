@@ -3,6 +3,8 @@ import { DEFAULTS } from './defaults';
 
 export interface ExtensionSettings {
   autoCompileOnSave: boolean;
+  livePreview: boolean;
+  engine: 'auto' | 'pdflatex' | 'tectonic';
   compileDebounceMs: number;
   mainFile: string;
   outputDirectory: string;
@@ -21,6 +23,8 @@ export function getSettings(scope?: vscode.Uri): ExtensionSettings {
   const cfg = vscode.workspace.getConfiguration('latexOneClick', scope);
   return {
     autoCompileOnSave: cfg.get<boolean>('autoCompileOnSave', DEFAULTS.autoCompileOnSave),
+    livePreview: cfg.get<boolean>('livePreview', DEFAULTS.livePreview),
+    engine: cfg.get<ExtensionSettings['engine']>('engine', DEFAULTS.engine),
     compileDebounceMs: cfg.get<number>('compileDebounceMs', DEFAULTS.compileDebounceMs),
     mainFile: cfg.get<string>('mainFile', DEFAULTS.mainFile),
     outputDirectory: cfg.get<string>('outputDirectory', DEFAULTS.outputDirectory),

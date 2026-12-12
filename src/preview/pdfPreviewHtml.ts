@@ -33,10 +33,9 @@ export function buildPdfPreviewHtml(options: PdfPreviewHtmlOptions): string {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${options.cspSource} data:; frame-src ${options.cspSource}; connect-src ${options.cspSource}; script-src 'nonce-${nonce}' ${options.cspSource}; style-src 'unsafe-inline' ${options.cspSource}; worker-src blob: ${options.cspSource};">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${options.cspSource} data:; frame-src ${options.cspSource}; font-src ${options.cspSource}; connect-src ${options.cspSource}; script-src 'nonce-${nonce}' ${options.cspSource}; style-src 'unsafe-inline' ${options.cspSource}; worker-src blob: ${options.cspSource};">
   <title>${title}</title>
   <link rel="modulepreload" href="${escapeHtml(options.pdfJsUri)}" crossorigin="anonymous" />
-  <link rel="preload" href="${escapeHtml(options.workerUri)}" as="worker" crossorigin="anonymous" />
   <style>
     :root {
       color-scheme: light dark;
@@ -52,6 +51,8 @@ export function buildPdfPreviewHtml(options: PdfPreviewHtmlOptions): string {
     html,
     body {
       margin: 0;
+      padding: 0;
+      overflow: hidden;
       height: 100%;
       min-height: 100%;
       background: var(--vscode-editor-background);
@@ -126,7 +127,11 @@ export function buildPdfPreviewHtml(options: PdfPreviewHtmlOptions): string {
     }
 
     #status {
-      min-width: 92px;
+      min-width: 0;
+      max-width: 38%;
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
       color: var(--muted);
       text-align: right;
     }
@@ -135,7 +140,8 @@ export function buildPdfPreviewHtml(options: PdfPreviewHtmlOptions): string {
       display: flex;
       flex: 1;
       flex-direction: column;
-      align-items: center;
+      min-height: 0;
+      overflow-anchor: none;
       gap: 16px;
       padding: 16px;
       overflow: auto;
@@ -154,6 +160,8 @@ export function buildPdfPreviewHtml(options: PdfPreviewHtmlOptions): string {
     }
 
     .page {
+      flex: none;
+      margin-inline: auto;
       position: relative;
       box-shadow: 0 2px 16px rgb(0 0 0 / 24%);
       background: white;
@@ -189,10 +197,11 @@ export function buildPdfPreviewHtml(options: PdfPreviewHtmlOptions): string {
       width: 18px;
       height: 18px;
       margin: -9px 0 0 -9px;
-      border: 2px solid var(--accent);
+      border: 2px solid var(--accent, #0078d4);
+      background: rgba(30, 140, 255, 0.18);
       border-radius: 50%;
       pointer-events: none;
-      animation: pulse 600ms ease-out forwards;
+      animation: pulse 1.15s ease-out forwards;
     }
 
     .compileBanner {
@@ -287,11 +296,14 @@ export function buildPdfPreviewHtml(options: PdfPreviewHtmlOptions): string {
     let pdfSource = createPdfSource(${pdfUrlLiteral}, ${pdfDataBase64Literal}, ${pdfDataBytesLiteral});
     const previousState = vscode.getState() || {};
     const defaultScale = 1;
-    const minScale = 0.5;
+    const minScale = 0.25;
     const maxScale = 3;
     const scaleStep = 0.15;
     let pdfDocument;
     let scale = clampScale(Number.isFinite(previousState.scale) ? previousState.scale : defaultScale);
+    let fitToWidth = previousState.fitToWidth ?? true;
+    let pendingTarget;
+    let updating = true;
     let loadGeneration = 0;
     let renderGeneration = 0;
     let loadingTask;
@@ -301,7 +313,8 @@ export function buildPdfPreviewHtml(options: PdfPreviewHtmlOptions): string {
     let includeBootTimings = true;
 
     const workerUri = ${workerUriLiteral};
-    const workerStartupFallbackMs = 1200;
+    // Some VS Code webviews never finish the worker handshake.
+    const workerStartupFallbackMs = 180;
     pdfjsLib.GlobalWorkerOptions.workerSrc = workerUri;
     const bootTimings = {
       pdfJsModuleMs: moduleReadyAt - bootStartedAt
@@ -314,6 +327,14 @@ export function buildPdfPreviewHtml(options: PdfPreviewHtmlOptions): string {
     document.getElementById('zoomOut').addEventListener('click', () => void zoomBy(-1));
     document.getElementById('zoomIn').addEventListener('click', () => void zoomBy(1));
     document.getElementById('view').addEventListener('click', () => void fitWidth());
+
+    let resizeTimer;
+    window.addEventListener('resize', () => {
+      clearTimeout(resizeTimer);
+      if (fitToWidth && pdfDocument && !updating) {
+        resizeTimer = setTimeout(() => void fitWidth(), 100);
+      }
+    });
 
     window.addEventListener('keydown', (event) => {
       if (!event.ctrlKey && !event.metaKey) {
@@ -357,7 +378,14 @@ export function buildPdfPreviewHtml(options: PdfPreviewHtmlOptions): string {
     const compileBannerList = document.getElementById('compileBannerList');
 
     window.addEventListener('message', (event) => {
+      if (event.data?.type === 'forwardSearch') {
+        pendingTarget = event.data.payload;
+        if (!updating) revealPdfTarget();
+        return;
+      }
+
       if (event.data?.type === 'reverseSearchStatus') {
+        status.title = event.data.message;
         status.textContent = event.data.message;
         return;
       }
@@ -373,6 +401,8 @@ export function buildPdfPreviewHtml(options: PdfPreviewHtmlOptions): string {
       }
 
       if (event.data?.type === 'reloadPdf' && typeof event.data.pdfUri === 'string') {
+        const sameFile = document.title === event.data.pdfFileName;
+        pendingTarget = undefined;
         if (typeof event.data.pdfFileName === 'string') {
           document.title = event.data.pdfFileName;
           if (titleElement) {
@@ -387,14 +417,13 @@ export function buildPdfPreviewHtml(options: PdfPreviewHtmlOptions): string {
           typeof event.data.pdfDataBase64 === 'string' ? event.data.pdfDataBase64 : undefined,
           typeof event.data.pdfDataBytes === 'number' ? event.data.pdfDataBytes : undefined
         );
-        showQuickPdf(nextPdfSource.url);
-        void loadPdf(nextPdfSource);
+        void loadPdf(nextPdfSource, sameFile);
       }
     });
 
     vscode.postMessage({ type: 'previewReady' });
 
-    window.addEventListener('unload', () => {
+    window.addEventListener('pagehide', () => {
       void pdfDocument?.destroy();
       void pdfWorker?.destroy();
     });
@@ -416,7 +445,7 @@ export function buildPdfPreviewHtml(options: PdfPreviewHtmlOptions): string {
       return bytes;
     }
 
-    async function loadPdf(nextPdfSource = pdfSource) {
+    async function loadPdf(nextPdfSource = pdfSource, sameFile = true) {
       const generation = ++loadGeneration;
       const previousDocument = pdfDocument;
       const previousLoadingTask = loadingTask;
@@ -425,12 +454,11 @@ export function buildPdfPreviewHtml(options: PdfPreviewHtmlOptions): string {
       includeBootTimings = false;
 
       pdfSource = nextPdfSource;
-      pdfDocument = undefined;
+      updating = true;
       loadingTask = undefined;
       renderGeneration += 1;
       pageObserver?.disconnect();
       status.textContent = 'Opening';
-      showQuickPdf(pdfSource.url);
 
       if (previousLoadingTask) {
         void previousLoadingTask.destroy();
@@ -454,6 +482,7 @@ export function buildPdfPreviewHtml(options: PdfPreviewHtmlOptions): string {
         if (pdfSource.dataBase64) {
           const decodeStartedAt = performance.now();
           documentSource.data = decodeBase64Pdf(pdfSource.dataBase64);
+          pdfSource.dataBase64 = undefined;
           timings.decodeMs = performance.now() - decodeStartedAt;
           timings.inlineBytes = pdfSource.dataBytes;
         } else {
@@ -494,16 +523,16 @@ export function buildPdfPreviewHtml(options: PdfPreviewHtmlOptions): string {
           return;
         }
 
+        loadingTask = undefined;
         pdfDocument = nextDocument;
         status.textContent = 'Rendering';
         const renderStartedAt = performance.now();
-        await render();
+        await render(sameFile);
         timings.firstRenderMs = performance.now() - renderStartedAt;
+        void previousDocument?.destroy();
         if (generation !== loadGeneration) {
           return;
         }
-
-        void previousDocument?.destroy();
         const displayMs = Math.round(performance.now() - startedAt);
         reportPreviewPerf('ready', {
           totalMs: displayMs,
@@ -519,9 +548,11 @@ export function buildPdfPreviewHtml(options: PdfPreviewHtmlOptions): string {
         if (generation !== loadGeneration) {
           return;
         }
+        if (pdfDocument !== previousDocument) void pdfDocument?.destroy();
         pdfDocument = previousDocument;
+        updating = false;
         status.textContent = 'Unable to render PDF';
-        showQuickPdf(pdfSource.url);
+        if (!previousDocument) showQuickPdf(pdfSource.url);
         reportPreviewPerf('error', {
           totalMs: Math.round(performance.now() - startedAt),
           stages: timings,
@@ -536,8 +567,8 @@ export function buildPdfPreviewHtml(options: PdfPreviewHtmlOptions): string {
     }
 
     async function setScale(nextScale) {
+      fitToWidth = false;
       scale = clampScale(nextScale);
-      vscode.setState({ scale });
       updateZoomValue();
       if (pdfDocument) {
         await render();
@@ -549,40 +580,62 @@ export function buildPdfPreviewHtml(options: PdfPreviewHtmlOptions): string {
     }
 
     async function fitWidth() {
-      if (!pdfDocument) {
-        return;
-      }
-
-      const page = await pdfDocument.getPage(1);
-      const viewport = page.getViewport({ scale: 1 });
-      const available = Math.max(280, viewer.clientWidth - 32);
-      await setScale(available / viewport.width);
+      fitToWidth = true;
+      if (pdfDocument) await render();
     }
 
-    async function render() {
-      if (!pdfDocument) {
-        return;
-      }
+    // A page and fraction of its height survive zoom and a new PDF from a live build.
+    function readingPosition() {
+      const top = viewer.getBoundingClientRect().top + 16;
+      const page = Array.from(viewer.children).find(el => el.getBoundingClientRect().bottom > top);
+      if (!page) return previousState.position;
+      const bounds = page.getBoundingClientRect();
+      return {
+        page: Number(page.dataset.pageNumber),
+        fraction: (top - bounds.top) / bounds.height,
+        left: viewer.scrollLeft
+      };
+    }
+
+    let savePositionTimer;
+    viewer.addEventListener('scroll', () => {
+      clearTimeout(savePositionTimer);
+      savePositionTimer = setTimeout(() => {
+        vscode.setState({ scale, fitToWidth, position: readingPosition() });
+      }, 150);
+    });
+
+    async function render(sameFile = true) {
+      if (!pdfDocument) return;
       const generation = ++renderGeneration;
+      updating = true;
       pageObserver?.disconnect();
-      viewer.replaceChildren();
-      status.textContent = \`\${pdfDocument.numPages} page\${pdfDocument.numPages === 1 ? '' : 's'}\`;
+      const position = sameFile && readingPosition();
+      const pageNumber = Math.min(position?.page || 1, pdfDocument.numPages);
+      const page = await pdfDocument.getPage(pageNumber);
+      if (generation !== renderGeneration) return;
 
-      const firstPage = await pdfDocument.getPage(1);
-      if (generation !== renderGeneration) {
-        return;
+      if (fitToWidth) {
+        const available = Math.max(160, (viewer.clientWidth || document.body.clientWidth) - 32);
+        scale = clampScale(available / page.getViewport({ scale: 1 }).width);
       }
-      const firstViewport = firstPage.getViewport({ scale });
-      const firstPlaceholder = createPagePlaceholder(1, firstViewport);
-      viewer.replaceChildren(firstPlaceholder);
-
-      await renderPage(firstPlaceholder, 1, generation, firstPage);
-      if (generation !== renderGeneration) {
-        return;
-      }
-
+      updateZoomValue();
+      const viewport = page.getViewport({ scale });
+      const anchor = createPagePlaceholder(pageNumber, viewport);
+      // Keep the old view visible until the page under the reader is ready.
+      await renderPage(anchor, pageNumber, generation, page);
+      if (generation !== renderGeneration) return;
+      setupLazyPages(generation, viewport, anchor);
       showPdfJsViewer();
-      window.setTimeout(() => setupLazyPages(generation, firstViewport), 0);
+      const bounds = anchor.getBoundingClientRect();
+      viewer.scrollTop += bounds.top - viewer.getBoundingClientRect().top - 16
+        + (position?.fraction || 0) * bounds.height;
+      viewer.scrollLeft = position?.left || 0;
+      vscode.setState({ scale, fitToWidth, position: readingPosition() });
+      status.textContent = pdfDocument.numPages + (pdfDocument.numPages === 1 ? ' page' : ' pages');
+      status.title = 'Click the PDF to jump to its source';
+      updating = false;
+      revealPdfTarget();
     }
 
     function createPdfWorker() {
@@ -596,9 +649,10 @@ export function buildPdfPreviewHtml(options: PdfPreviewHtmlOptions): string {
 
     async function getReadyPdfWorker(timings) {
       if (!pdfWorker || pdfWorker.destroyed) {
+        if (location.protocol === 'vscode-webview:') await ensureMainThreadWorker(timings);
         const created = createPdfWorker();
         pdfWorker = created.worker;
-        pdfWorkerMode = 'dedicated';
+        pdfWorkerMode = globalThis.pdfjsWorker?.WorkerMessageHandler ? 'main-thread' : 'dedicated';
         timings.workerCreateMs = created.createMs;
       }
 
@@ -668,54 +722,57 @@ export function buildPdfPreviewHtml(options: PdfPreviewHtmlOptions): string {
     function showPdfJsViewer() {
       viewer.classList.remove('isHidden');
       quickPdf?.classList.add('isHidden');
+      quickPdf?.removeAttribute('src');
     }
 
-    function setupLazyPages(generation, firstViewport) {
-      if (!pdfDocument || generation !== renderGeneration || pdfDocument.numPages <= 1) {
-        return;
-      }
-
-      const placeholders = [];
+    function setupLazyPages(generation, viewport, anchor) {
       const fragment = document.createDocumentFragment();
-      for (let pageNumber = 2; pageNumber <= pdfDocument.numPages; pageNumber += 1) {
-        const wrapper = createPagePlaceholder(pageNumber, firstViewport);
-        placeholders.push(wrapper);
-        fragment.append(wrapper);
+      for (let number = 1; number <= pdfDocument.numPages; number += 1) {
+        fragment.append(number === Number(anchor.dataset.pageNumber)
+          ? anchor : createPagePlaceholder(number, viewport));
       }
-      viewer.append(fragment);
+      for (const old of viewer.querySelectorAll('[data-rendered]')) releasePage(old);
+      viewer.replaceChildren(fragment);
+      if (pdfDocument.numPages === 1) return;
 
-      if (!('IntersectionObserver' in window)) {
-        void renderRemainingPages(placeholders, generation);
-        return;
-      }
-
+      // Keep a page of overscan on each side. Continue observing even the
+      // initial page so a long paper never accumulates all its bitmaps.
+      const margin = Math.min(900, Math.ceil(viewport.height));
       pageObserver = new IntersectionObserver(
         (entries) => {
-          for (const entry of entries) {
-            if (!entry.isIntersecting) {
-              continue;
+          if (generation !== renderGeneration) return;
+          for (const { target, isIntersecting } of entries) {
+            if (isIntersecting) {
+              void renderPage(target, Number(target.dataset.pageNumber), generation);
+            } else {
+              releasePage(target);
             }
-            const pageElement = entry.target;
-            pageObserver.unobserve(pageElement);
-            const pageNumber = Number(pageElement.dataset.pageNumber);
-            void renderPage(pageElement, pageNumber, generation);
           }
         },
-        { root: null, rootMargin: '900px 0px' }
+        { root: viewer, rootMargin: margin + 'px 0px' }
       );
 
-      for (const placeholder of placeholders) {
-        pageObserver.observe(placeholder);
-      }
+      for (const wrapper of viewer.children) pageObserver.observe(wrapper);
     }
 
-    async function renderRemainingPages(placeholders, generation) {
-      for (const placeholder of placeholders) {
-        if (generation !== renderGeneration) {
-          return;
-        }
-        await renderPage(placeholder, Number(placeholder.dataset.pageNumber), generation);
+    function releasePage(wrapper) {
+      if (!wrapper.renderToken) return;
+      wrapper.renderToken = undefined;
+      wrapper.renderTask?.cancel();
+      wrapper.renderTask = undefined;
+      wrapper.pageProxy?.cleanup();
+      wrapper.pageProxy = undefined;
+      wrapper.viewport = undefined;
+      wrapper.pdfView = undefined;
+      const canvas = wrapper.querySelector('canvas');
+      if (canvas) {
+        // Release the backing store now, retaining the exact page dimensions.
+        canvas.width = canvas.height = 0;
+        canvas.remove();
       }
+      wrapper.className = 'page pagePlaceholder';
+      wrapper.removeAttribute('title');
+      delete wrapper.dataset.rendered;
     }
 
     function createPagePlaceholder(pageNumber, viewport) {
@@ -735,23 +792,24 @@ export function buildPdfPreviewHtml(options: PdfPreviewHtmlOptions): string {
     }
 
     async function renderPage(wrapper, pageNumber, generation, loadedPage) {
-      if (!wrapper || wrapper.dataset.rendered === 'true' || generation !== renderGeneration) {
+      if (wrapper.renderToken || generation !== renderGeneration) {
         return;
       }
-
+      // A rapid scroll can leave and re-enter a page during getPage or render.
+      const token = wrapper.renderToken = Symbol();
+      const current = () => generation === renderGeneration && wrapper.renderToken === token;
       let page;
       try {
         page = loadedPage || (await pdfDocument.getPage(pageNumber));
       } catch (error) {
-        if (generation === renderGeneration) {
+        if (current()) {
           status.textContent = 'Unable to render PDF';
           console.error(error);
         }
         return;
       }
-      if (generation !== renderGeneration) {
-        return;
-      }
+      if (!current()) return;
+      wrapper.pageProxy = page;
       const viewport = page.getViewport({ scale });
       const rawDpr = window.devicePixelRatio || 1;
       const ratio = Math.min(rawDpr, 1.5);
@@ -766,32 +824,34 @@ export function buildPdfPreviewHtml(options: PdfPreviewHtmlOptions): string {
 
       wrapper.className = 'page';
       wrapper.dataset.rendered = 'true';
+      wrapper.title = 'Click to go to source';
       wrapper.style.width = \`\${viewport.width}px\`;
       wrapper.style.height = \`\${viewport.height}px\`;
       canvas.width = Math.floor(viewport.width * ratio);
       canvas.height = Math.floor(viewport.height * ratio);
       canvas.style.width = \`\${viewport.width}px\`;
       canvas.style.height = \`\${viewport.height}px\`;
-      context.setTransform(ratio, 0, 0, ratio, 0, 0);
 
       label.className = 'pageNumber';
       label.textContent = String(pageNumber);
       wrapper.replaceChildren(canvas, label);
 
       try {
-        await page.render({ canvasContext: context, viewport }).promise;
+        wrapper.renderTask = page.render({ canvasContext: context, viewport, transform: [ratio, 0, 0, ratio, 0, 0] });
+        await wrapper.renderTask.promise;
       } catch (error) {
-        if (generation === renderGeneration) {
+        if (current()) {
           status.textContent = 'Unable to render PDF';
           console.error(error);
         }
         return;
       }
-      if (generation !== renderGeneration) {
-        return;
-      }
-
-      wrapper.addEventListener('click', (event) => {
+      if (!current()) return;
+      wrapper.renderTask = undefined;
+      wrapper.viewport = viewport;
+      wrapper.pdfView = page.view;
+      if (!updating && pendingTarget?.page === pageNumber) revealPdfTarget();
+      canvas.addEventListener('click', (event) => {
         const rect = canvas.getBoundingClientRect();
         const localX = event.clientX - rect.left;
         const localY = event.clientY - rect.top;
@@ -806,9 +866,31 @@ export function buildPdfPreviewHtml(options: PdfPreviewHtmlOptions): string {
         showPulse(wrapper, localX, localY);
         vscode.postMessage({
           type: 'reverseSearch',
-          payload: { page: pageNumber, pdfX, pdfY, pageWidth, pageHeight }
+          payload: { page: pageNumber, pdfX: pdfX - page.view[0], pdfY: pdfY - page.view[1], pageWidth, pageHeight }
         });
       });
+    }
+
+    function revealPdfTarget() {
+      if (!pendingTarget) return;
+      const wrapper = viewer.children[pendingTarget.page - 1];
+      if (!wrapper) return;
+      if (!wrapper.viewport) {
+        // Trigger lazy rendering. The page's render callback finishes this jump.
+        wrapper.scrollIntoView({ block: 'center' });
+        return;
+      }
+      const [x, y] = wrapper.viewport.convertToViewportPoint(
+        wrapper.pdfView[0] + pendingTarget.x, wrapper.pdfView[3] - pendingTarget.y
+      );
+      const pageBox = wrapper.getBoundingClientRect();
+      const viewBox = viewer.getBoundingClientRect();
+      const dx = pageBox.left - viewBox.left + x;
+      const dy = pageBox.top - viewBox.top + y;
+      if (dy < 40 || dy > viewer.clientHeight - 40) viewer.scrollTop += dy - viewer.clientHeight / 2;
+      if (dx < 20 || dx > viewer.clientWidth - 20) viewer.scrollLeft += dx - viewer.clientWidth / 2;
+      showPulse(wrapper, x, y);
+      pendingTarget = undefined;
     }
 
     function showPulse(pageElement, x, y) {
@@ -817,7 +899,7 @@ export function buildPdfPreviewHtml(options: PdfPreviewHtmlOptions): string {
       marker.style.left = \`\${x}px\`;
       marker.style.top = \`\${y}px\`;
       pageElement.append(marker);
-      window.setTimeout(() => marker.remove(), 650);
+      window.setTimeout(() => marker.remove(), 1200);
     }
 
     function renderCompileBanner(payload) {

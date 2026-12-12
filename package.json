@@ -1,8 +1,8 @@
 {
   "name": "latex-one-click",
   "displayName": "LaTeX One-Click",
-  "description": "Compile LaTeX locally in VS Code with Tectonic: no full TeX distribution required, on-demand packages, integrated PDF preview with SyncTeX navigation from PDF to source. Open source.",
-  "version": "0.1.3",
+  "description": "Edit LaTeX beside a live PDF, compile locally on save, and click to jump between source and PDF using SyncTeX.",
+  "version": "0.2.2",
   "publisher": "BowenAI",
   "repository": {
     "type": "git",
@@ -55,7 +55,8 @@
     "onCommand:latexOneClick.sidebarEditOutputDirectory",
     "onCommand:latexOneClick.jumpToFirstError",
     "onCommand:latexOneClick.showCompileLog",
-    "onCommand:latexOneClick.copyCompileLog"
+    "onCommand:latexOneClick.copyCompileLog",
+    "onCommand:latexOneClick.showInPdf"
   ],
   "main": "./out/extension.js",
   "capabilities": {
@@ -77,6 +78,7 @@
     "assets:marketplace": "bash ./scripts/export-readme-pngs.sh",
     "package": "npm run compile && npm run package:check && vsce package --no-dependencies",
     "package:check": "node ./scripts/check-package-contents.js",
+    "package:mac": "REQUIRE_BUNDLED_TEX=1 npm run package:vsix",
     "package:vsix": "npm run compile && npm run typecheck && npm run lint && npm test && npm run smoke && npm run package",
     "publish:vscode": "bash ./scripts/publish-extension.sh vscode",
     "publish:openvsx": "bash ./scripts/publish-extension.sh openvsx",
@@ -92,7 +94,13 @@
       },
       {
         "command": "latexOneClick.openPdf",
-        "title": "LaTeX: Open PDF Preview"
+        "title": "LaTeX: Open PDF Preview",
+        "icon": "$(open-preview)"
+      },
+      {
+        "command": "latexOneClick.showInPdf",
+        "title": "LaTeX: Show Source Line in PDF",
+        "icon": "$(go-to-file)"
       },
       {
         "command": "latexOneClick.clean",
@@ -136,58 +144,90 @@
       "properties": {
         "latexOneClick.autoCompileOnSave": {
           "type": "boolean",
-          "default": false,
-          "description": "Automatically compile on save"
+          "default": true,
+          "description": "Compile the project immediately after saving a TeX, bibliography or style file.",
+          "scope": "resource"
         },
         "latexOneClick.compileDebounceMs": {
           "type": "number",
-          "default": 1000,
-          "description": "Debounce delay for auto-compile in ms"
+          "default": 650,
+          "description": "Wait this many milliseconds after the last edit before building a live preview. Saves bypass this delay.",
+          "minimum": 0,
+          "maximum": 60000,
+          "scope": "resource"
         },
         "latexOneClick.mainFile": {
           "type": "string",
           "default": "",
-          "description": "Main LaTeX file to compile"
+          "description": "Main LaTeX file to compile",
+          "scope": "resource"
         },
         "latexOneClick.outputDirectory": {
           "type": "string",
           "default": "out",
-          "description": "Output directory for compiled files"
+          "description": "Output directory for compiled files",
+          "scope": "resource"
         },
         "latexOneClick.offlineOnly": {
           "type": "boolean",
           "default": false,
-          "description": "Use only cached packages (no network)"
+          "description": "Use only cached packages (no network)",
+          "scope": "resource"
         },
         "latexOneClick.compileTimeoutSec": {
           "type": "number",
           "default": 60,
-          "description": "Compile timeout in seconds"
+          "description": "Compile timeout in seconds",
+          "minimum": 1,
+          "maximum": 3600,
+          "scope": "resource"
         },
         "latexOneClick.preview.autoOpen": {
           "type": "boolean",
           "default": true,
-          "description": "Auto-open PDF after compile"
+          "description": "Auto-open PDF after compile",
+          "scope": "resource"
         },
         "latexOneClick.preview.preserveFocus": {
           "type": "boolean",
           "default": true,
-          "description": "Preserve editor focus when opening PDF"
+          "description": "Preserve editor focus when opening PDF",
+          "scope": "resource"
         },
         "latexOneClick.syncTeX": {
           "type": "boolean",
           "default": true,
-          "description": "Emit SyncTeX data during compile for source/PDF synchronization"
+          "description": "Emit SyncTeX data during compile for source/PDF synchronization",
+          "scope": "resource"
         },
         "latexOneClick.tectonicPrint": {
           "type": "boolean",
           "default": false,
-          "description": "Pass --print to Tectonic so BibTeX and full engine output appear in the LaTeX One-Click output channel"
+          "description": "Pass --print to Tectonic so BibTeX and full engine output appear in the LaTeX One-Click output channel",
+          "scope": "resource"
         },
         "latexOneClick.tectonicKeepLogs": {
           "type": "boolean",
           "default": false,
-          "description": "Pass --keep-logs to Tectonic to retain intermediate log files under the output directory"
+          "description": "Pass --keep-logs to Tectonic to retain intermediate log files under the output directory",
+          "scope": "resource"
+        },
+        "latexOneClick.livePreview": {
+          "type": "boolean",
+          "default": true,
+          "description": "Compile on opening a TeX editor and preview unsaved edits after you pause typing. Source files are never auto-saved by the extension.",
+          "scope": "resource"
+        },
+        "latexOneClick.engine": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "pdflatex",
+            "tectonic"
+          ],
+          "default": "auto",
+          "description": "Auto uses packaged pdfLaTeX when available and Tectonic for XeLaTeX projects or missing packages.",
+          "scope": "resource"
         }
       }
     },
@@ -211,7 +251,31 @@
           "name": "Errors & Warnings"
         }
       ]
-    }
+    },
+    "menus": {
+      "editor/context": [
+        {
+          "command": "latexOneClick.showInPdf",
+          "when": "resourceExtname =~ /\\.tex$/i && isWorkspaceTrusted",
+          "group": "navigation@3"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "latexOneClick.openPdf",
+          "when": "resourceExtname =~ /\\.tex$/i && isWorkspaceTrusted",
+          "group": "navigation@2"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "latexOneClick.showInPdf",
+        "key": "ctrl+alt+j",
+        "mac": "cmd+alt+j",
+        "when": "editorTextFocus && resourceExtname =~ /\\.tex$/i && isWorkspaceTrusted"
+      }
+    ]
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

@@ -26,6 +26,8 @@ const baseOptions: DoctorReportOptions = {
 function settings(overrides = {}) {
   return {
     autoCompileOnSave: false,
+    livePreview: true,
+    engine: 'auto' as const,
     compileDebounceMs: 1000,
     mainFile: '',
     outputDirectory: 'out',
