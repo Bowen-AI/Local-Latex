@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-15
+
+- Publish the same verified installer to Visual Studio Marketplace and Open VSX from GitHub Actions. Both use short-lived credentials.
+- Include the separate offline Mac installer in GitHub releases automatically. The editor and compiler behavior is unchanged from 0.2.2.
+
 ## [0.2.2] - 2026-12-11
 
 - Fix first-run Tectonic setup on Windows x64 ([#10](https://github.com/Bowen-AI/Local-Latex/issues/10)). The installer now passes both ZIP paths directly to the extraction process, including paths with spaces and special characters.

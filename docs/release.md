@@ -7,6 +7,8 @@ Push a stable `vX.Y.Z` tag matching `package.json`. GitHub builds, tests and pub
 
 Both registries trust `Bowen-AI/Local-Latex`, workflow `release.yml`, environment `extension-release`. The environment allows version tags and the main branch. The GitHub jobs use short-lived OIDC credentials and require no stored publisher tokens. Microsoft configures trust for the BowenAI publisher. Open VSX configures trust for the individual extension.
 
+The offline Mac installer uses the universal TeX archive from the v0.2.2 GitHub release. Keep that asset available. When refreshing the compiler, test the new bundle on macOS and update the source asset and pinned SHA-256 in the workflow together. Both editions use the new extension code.
+
 To check an existing release, run **Actions → Release → Run workflow** on main and supply the tag. The default dry run verifies the download and both registry logins without submitting a version. To retry a failed upload, rerun failed jobs or clear the dry-run checkbox for that release. When updating the pinned CLI versions, check their login helpers with a dry run.
 
 

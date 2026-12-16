@@ -2,7 +2,7 @@
   "name": "latex-one-click",
   "displayName": "LaTeX One-Click",
   "description": "Edit LaTeX beside a live PDF, compile locally on save, and click to jump between source and PDF using SyncTeX.",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "publisher": "BowenAI",
   "repository": {
     "type": "git",

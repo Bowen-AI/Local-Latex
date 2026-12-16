@@ -47,9 +47,31 @@ jobs:
       - run: npm run package:check
       - name: Package VSIX
         run: npm run package
+      - name: Package the offline Mac edition with the verified universal TeX runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          runtime=resources/texlive/darwin-arm64/runtime.tar.xz
+          mkdir -p "$(dirname "$runtime")"
+          gh release download v0.2.2 --repo "$GITHUB_REPOSITORY" \
+            --pattern 'latex-one-click-0.2.2-macos-offline.vsix' --output "$RUNNER_TEMP/compiler.vsix"
+          unzip -p "$RUNNER_TEMP/compiler.vsix" "extension/$runtime" > "$runtime"
+          echo "28af598f632802ceb784f386d6c8cd5559af1606784d2cc85a8276d0eb668abf  $runtime" | sha256sum -c -
+          offline="latex-one-click-${GITHUB_REF_NAME#v}-macos-offline.vsix"
+          REQUIRE_BUNDLED_TEX=1 npm run package -- --out "$offline"
+          unzip -tq "$offline" "extension/$runtime"
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
+          name: LaTeX One-Click ${{ github.ref_name }}
+          body: |
+            Run **Extensions: Install from VSIX...** in VS Code and choose one installer.
+
+            - The standard VSIX supports Windows x64, Linux x64 and macOS. It downloads Tectonic on first use.
+            - The `macos-offline` VSIX includes pdfLaTeX and common packages for Apple silicon and Intel Macs.
+
+            [See the changelog](https://github.com/Bowen-AI/Local-Latex/blob/${{ github.ref_name }}/CHANGELOG.md)
           files: '*.vsix'
           fail_on_unmatched_files: true
           generate_release_notes: true
