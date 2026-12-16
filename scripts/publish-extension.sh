@@ -43,7 +43,7 @@ fi
 
 if [[ "$MODE" == "all" || "$MODE" == "openvsx" ]]; then
   echo "==> Publishing to Open VSX"
-  npx @open-vsx/ovsx publish "$VSIX_FILE"
+  npx --yes ovsx@1.5.0 publish "$VSIX_FILE"
 fi
 
 echo "Done."

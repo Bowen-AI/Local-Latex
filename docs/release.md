@@ -1,5 +1,15 @@
 # Release Process
 
+## Automatic publishing
+
+The Release workflow handles the standard VSIX for Visual Studio Marketplace and Open VSX.
+Push a stable `vX.Y.Z` tag matching `package.json`. GitHub builds, tests and publishes the GitHub release, then sends that release’s `latex-one-click-X.Y.Z.vsix` to both registries. For releases published manually, attach the standard installer before publishing. Drafts, prereleases and the optional Mac offline installer are excluded from marketplace uploads. Each job verifies the asset digest, publisher, extension name and version. Already published versions are skipped.
+
+Both registries trust `Bowen-AI/Local-Latex`, workflow `release.yml`, environment `extension-release`. The environment allows version tags and the main branch. The GitHub jobs use short-lived OIDC credentials and require no stored publisher tokens. Microsoft configures trust for the BowenAI publisher. Open VSX configures trust for the individual extension.
+
+To check an existing release, run **Actions → Release → Run workflow** on main and supply the tag. The default dry run verifies the download and both registry logins without submitting a version. To retry a failed upload, rerun failed jobs or clear the dry-run checkbox for that release. When updating the pinned CLI versions, check their login helpers with a dry run.
+
+
 ## GA readiness gates
 
 Run these checks before creating a release tag:
@@ -37,7 +47,7 @@ Manual verification for GA:
 - Keep `src/test/unit/pdfPreviewHtml.test.ts` green; it covers PDF preview title and resource URI escaping for spaces, quotes, ampersands, and script delimiter strings before the final extension-host smoke test.
 - Repeat the first-run download check on macOS arm64, macOS x64, Windows x64, and Linux x64 before marking the release GA.
 
-External release blockers:
+Manual publishing prerequisites
 
 - `VSCE_PAT` must be set for Visual Studio Marketplace publishing.
 - `OVSX_PAT` must be set for Open VSX publishing.
@@ -53,7 +63,7 @@ External release blockers:
 5. Install the generated VSIX locally and complete the manual verification checklist against `examples/demo-paper`.
 6. Push the release branch and wait for CI to pass on Ubuntu, macOS, and Windows.
 7. Tag the release with `vX.Y.Z` and confirm the GitHub Release artifact is produced.
-8. Publish to Visual Studio Marketplace and Open VSX with `bash ./scripts/publish-extension.sh all`.
+8. Confirm both publishing jobs succeeded in GitHub Actions.
 9. Verify marketplace listings, install from each marketplace, and compile the sample project once from a clean profile.
 
 ## Steps
@@ -62,8 +72,8 @@ External release blockers:
 2. Bump the version in `package.json`.
 3. Commit: `git commit -m "chore: release vX.Y.Z"`
 4. Tag: `git tag vX.Y.Z`
-5. Push: `git push origin main --tags`
-6. The `release.yml` workflow builds and publishes the VSIX to GitHub Releases automatically.
+5. Push the release tag with `git push origin vX.Y.Z`
+6. Verify the GitHub Release and both registry jobs in `release.yml`.
 
 ## Manual Packaging
 
